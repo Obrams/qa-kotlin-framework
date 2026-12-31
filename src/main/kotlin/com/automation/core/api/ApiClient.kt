@@ -12,12 +12,14 @@ import org.springframework.http.HttpMethod
 import org.springframework.http.HttpStatusCode
 import org.springframework.http.MediaType
 import org.springframework.http.ReactiveHttpOutputMessage
+import org.springframework.http.client.reactive.ReactorClientHttpConnector
 import org.springframework.web.reactive.function.BodyInserter
 import org.springframework.web.reactive.function.client.ClientResponse
 import org.springframework.web.reactive.function.client.ExchangeStrategies
 import org.springframework.web.reactive.function.client.WebClient
 import org.springframework.web.reactive.function.client.WebClientResponseException
 import reactor.core.publisher.Mono
+import reactor.netty.http.client.HttpClient
 import reactor.util.retry.Retry
 import java.time.Duration
 import java.util.UUID
@@ -35,6 +37,8 @@ class ApiClient(
     @PublishedApi
     internal val webClient: WebClient =
         WebClient.builder()
+            // Only our explicit HTTP status policy may replay a request.
+            .clientConnector(ReactorClientHttpConnector(HttpClient.create().disableRetry(true)))
             .baseUrl(baseUrl)
             .defaultHeaders { headers ->
                 defaultHeaders.forEach { (key, value) -> headers.add(key, value) }
@@ -226,10 +230,17 @@ class ApiClient(
         return try {
             val result =
                 requestSpec
-                    .exchangeToMono { response -> handleResponse<T>(response, startTime) }
+                    .exchangeToMono { response ->
+                        if (method == HttpMethod.GET && maxRetries > 0 && isRetryable(response.statusCode())) {
+                            response.createError<ApiResponse<T>>()
+                        } else {
+                            handleResponse<T>(response, startTime)
+                        }
+                    }
                     .retryWhen(
                         Retry.backoff(maxRetries, Duration.ofMillis(500))
                             .filter { it is WebClientResponseException && isRetryable(it.statusCode) }
+                            .onRetryExhaustedThrow { _, signal -> signal.failure() }
                             .doBeforeRetry { logger.info { "Retrying request, attempt ${it.totalRetries() + 1}" } },
                     )
                     .timeout(Duration.ofSeconds(timeoutSeconds))

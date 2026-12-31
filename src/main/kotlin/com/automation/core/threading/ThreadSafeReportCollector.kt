@@ -5,8 +5,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import mu.KotlinLogging
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -20,12 +18,6 @@ class ThreadSafeReportCollector {
     private val metrics = mutableListOf<RequestMetric>()
     private val errors = mutableListOf<ErrorRecord>()
     private val lock = ReentrantReadWriteLock()
-
-    private val statusCodeCounts = ConcurrentHashMap<Int, AtomicLong>()
-    private val methodCounts = ConcurrentHashMap<String, AtomicLong>()
-    private val totalRequests = AtomicLong(0)
-    private val totalErrors = AtomicLong(0)
-    private val totalDuration = AtomicLong(0)
 
     private val json =
         Json {
@@ -60,11 +52,6 @@ class ThreadSafeReportCollector {
             metrics.add(metric)
         }
 
-        totalRequests.incrementAndGet()
-        totalDuration.addAndGet(duration)
-        statusCodeCounts.computeIfAbsent(statusCode) { AtomicLong(0) }.incrementAndGet()
-        methodCounts.computeIfAbsent(method) { AtomicLong(0) }.incrementAndGet()
-
         logger.trace { "Recorded request: $method $path -> $statusCode (${duration}ms) on $threadName" }
     }
 
@@ -90,7 +77,6 @@ class ThreadSafeReportCollector {
             errors.add(errorRecord)
         }
 
-        totalErrors.incrementAndGet()
         logger.warn { "Recorded error for request $requestId: ${exception.message}" }
     }
 
@@ -103,26 +89,30 @@ class ThreadSafeReportCollector {
     }
 
     fun getStatistics(): MetricStatistics {
-        val metricsCopy = getMetrics()
-        val total = totalRequests.get()
-        val avgDuration = if (total > 0) totalDuration.get() / total else 0
+        val (requests, errorCount) = lock.read { metrics.toList() to errors.size }
+        return summarize(requests, errorCount)
+    }
 
+    private fun summarize(
+        requests: List<RequestMetric>,
+        errorCount: Int,
+    ): MetricStatistics {
+        val total = requests.size.toLong()
         return MetricStatistics(
             totalRequests = total,
-            totalErrors = totalErrors.get(),
-            averageDuration = avgDuration,
-            minDuration = metricsCopy.minOfOrNull { it.duration } ?: 0,
-            maxDuration = metricsCopy.maxOfOrNull { it.duration } ?: 0,
-            statusCodeDistribution = statusCodeCounts.mapValues { it.value.get() },
-            methodDistribution = methodCounts.mapValues { it.value.get() },
-            uniqueThreads = metricsCopy.map { it.threadName }.toSet().size,
+            totalErrors = errorCount.toLong(),
+            averageDuration = if (total == 0L) 0 else requests.sumOf { it.duration } / total,
+            minDuration = requests.minOfOrNull { it.duration } ?: 0,
+            maxDuration = requests.maxOfOrNull { it.duration } ?: 0,
+            statusCodeDistribution = requests.groupingBy { it.statusCode }.eachCount().mapValues { it.value.toLong() },
+            methodDistribution = requests.groupingBy { it.method }.eachCount().mapValues { it.value.toLong() },
+            uniqueThreads = requests.map { it.threadName }.toSet().size,
         )
     }
 
     fun generateAllureAttachments() {
-        val metrics = getMetrics()
-        val errors = getErrors()
-        val stats = getStatistics()
+        val (metrics, errors) = lock.read { metrics.toList() to errors.toList() }
+        val stats = summarize(metrics, errors.size)
 
         if (metrics.isNotEmpty()) {
             Allure.addAttachment(
@@ -157,11 +147,6 @@ class ThreadSafeReportCollector {
             metrics.clear()
             errors.clear()
         }
-        statusCodeCounts.clear()
-        methodCounts.clear()
-        totalRequests.set(0)
-        totalErrors.set(0)
-        totalDuration.set(0)
         logger.debug { "Report collector cleared" }
     }
 }

@@ -72,6 +72,14 @@ tasks.withType<Test> {
     }
 }
 
+tasks.register<Test>("offlineTest") {
+    description = "Runs core tests without external services or browser binaries"
+    group = "verification"
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    useJUnitPlatform { includeTags("offline") }
+}
+
 // UI Tests task - runs tests tagged with @Tag("ui")
 tasks.register<Test>("uiTest") {
     description = "Runs UI tests"
