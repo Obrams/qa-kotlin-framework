@@ -32,7 +32,8 @@ Example targets used by the sample tests: [Swagger Petstore](https://petstore.sw
 
 ```bash
 # prerequisites: JDK 21, Docker (optional)
-./gradlew apiTest            # API tests only (@Tag("api"))
+./gradlew offlineTest        # local core tests on JDK 21
+./gradlew apiTest            # API, end-to-end and concurrency suites
 ./gradlew uiTest             # UI tests only  (@Tag("ui"))
 ./gradlew test               # everything, in parallel
 ./gradlew allureServe        # open the local Allure report
@@ -44,6 +45,25 @@ With Docker:
 docker compose up tests                  # run the suite
 docker compose up -d allure allure-ui    # Allure server at http://localhost:5252
 ```
+
+## Checking the framework locally
+
+Start with `./gradlew offlineTest`. The first run downloads Gradle and dependencies.
+After that, `./gradlew --offline offlineTest` uses the cache. Tests tagged
+`offline` use a loopback HTTP server on an ephemeral port and in-memory metrics.
+They need no browser, Docker daemon, credentials or public test endpoint.
+
+`ApiClient` retries GET on HTTP 408, 429, 500, 502, 503 and 504 with exponential
+backoff. Set `maxRetries = 0` to disable retries. The timeout covers the whole
+call, including delays. If retries run out, inspect the last status, headers
+and body in `ApiResponse.HttpError`. POST, PUT and DELETE are sent once.
+Transport failures and invalid JSON return `ApiResponse.Error`.
+
+Each completed HTTP call contributes one final status to the collector.
+Exceptions are counted separately. Statistics and Allure attachments use
+consistent snapshots even when other tests are recording or clearing data.
+
+See [Contributing](CONTRIBUTING.md) and [Security](SECURITY.md).
 
 ## Writing a test
 
@@ -131,10 +151,11 @@ GitHub Actions ([`tests.yml`](.github/workflows/tests.yml)):
 
 | Job | Purpose |
 |-----|---------|
-| `lint` | ktlint; all other jobs depend on it |
+| `offline-tests` | runs independently of lint and public demo services |
+| `lint` | ktlint before API, UI and Docker jobs |
 | `api-tests` | `./gradlew apiTest`, uploads Allure results |
 | `ui-tests` | `./gradlew uiTest` with Playwright (chromium) |
-| `allure-report` | merges results + history, publishes to [GitHub Pages](https://obrams.github.io/qa-kotlin-framework/) |
+| `allure-report` | on main/master pushes, merges results + history and publishes to [GitHub Pages](https://obrams.github.io/qa-kotlin-framework/) |
 | `docker-build` | builds the image on `main` |
 
 Manual runs: **Actions → Run workflow** with a `test_filter` input.
